@@ -1,0 +1,10 @@
+WRN 2026-10-22T18:24:35.567 ?.19016    server_start:197: Failed to start server: operation not permitted: /var/folders/tw/9hfrkrq92l162h5zw1g8c96w0000gn/T/nvim.chiranjeevprasannaavv/ygKPHn/nvim.19016.0
+WRN 2026-10-22T18:25:13.011 ?.19147    server_start:197: Failed to start server: operation not permitted: /var/folders/tw/9hfrkrq92l162h5zw1g8c96w0000gn/T/nvim.chiranjeevprasannaavv/i9nHWX/nvim.19147.0
+WRN 2026-10-22T18:25:17.599 ?.19153    server_start:197: Failed to start server: operation not permitted: /var/folders/tw/9hfrkrq92l162h5zw1g8c96w0000gn/T/nvim.chiranjeevprasannaavv/VT0Hxi/nvim.19153.0
+WRN 2026-10-22T18:25:22.336 ?.19157    server_start:197: Failed to start server: operation not permitted: /var/folders/tw/9hfrkrq92l162h5zw1g8c96w0000gn/T/nvim.chiranjeevprasannaavv/tu00rw/nvim.19157.0
+WRN 2026-10-22T18:25:31.244 ?.19163    server_start:197: Failed to start server: operation not permitted: /var/folders/tw/9hfrkrq92l162h5zw1g8c96w0000gn/T/nvim.chiranjeevprasannaavv/6DM29y/nvim.19163.0
+WRN 2026-10-22T18:25:34.540 ?.19167    server_start:197: Failed to start server: operation not permitted: /var/folders/tw/9hfrkrq92l162h5zw1g8c96w0000gn/T/nvim.chiranjeevprasannaavv/zxhrWU/nvim.19167.0
+WRN 2026-10-22T18:25:37.797 ?.19168    server_start:197: Failed to start server: operation not permitted: /var/folders/tw/9hfrkrq92l162h5zw1g8c96w0000gn/T/nvim.chiranjeevprasannaavv/XsA85Y/nvim.19168.0
+WRN 2026-10-31T23:54:18.469 ?.89050    server_start:197: Failed to start server: operation not permitted: /var/folders/tw/9hfrkrq92l162h5zw1g8c96w0000gn/T/nvim.chiranjeevprasannaavv/oXAh35/nvim.89050.0
+WRN 2026-11-01T22:20:15.365 ?.4942     server_start:197: Failed to start server: operation not permitted: /var/folders/tw/9hfrkrq92l162h5zw1g8c96w0000gn/T/nvim.chiranjeevprasannaavv/YZoA9d/nvim.4942.0
+WRN 2026-11-01T22:27:30.874 ?.5803     server_start:197: Failed to start server: operation not permitted: /var/folders/tw/9hfrkrq92l162h5zw1g8c96w0000gn/T/nvim.chiranjeevprasannaavv/Sq1O1R/nvim.5803.0
