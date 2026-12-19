@@ -34,3 +34,12 @@ vim.api.nvim_create_autocmd("LspAttach", {
     vim.keymap.set("n", "g<LeftMouse>", mouse_definition, { buffer = args.buf, desc = "Go to Java definition" })
   end,
 })
+
+-- Keep C++ formatting manual across projects.
+vim.api.nvim_create_autocmd("FileType", {
+  group = vim.api.nvim_create_augroup("ManualCppFormatting", { clear = true }),
+  pattern = "cpp",
+  callback = function(ev)
+    vim.b[ev.buf].autoformat = false
+  end,
+})

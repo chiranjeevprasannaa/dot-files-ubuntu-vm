@@ -108,6 +108,10 @@ source $ZSH/oh-my-zsh.sh
 export PATH=/home/chiranjeevprasannaavv/ceph/build/bin:$PATH
 export CEPH_CONF=/home/chiranjeevprasannaavv/ceph/build/ceph.conf
 
+# Local vstart S3 defaults. Keep explicit overrides from the parent shell.
+export ENDPOINT="${ENDPOINT:-http://localhost:8000}"
+export BUCKET="${BUCKET:-bucket1}"
+
 # >>> Codex installer >>>
 export PATH="/home/chiranjeevprasannaavv/.local/bin:$PATH"
 # <<< Codex installer <<<
