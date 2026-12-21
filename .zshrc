@@ -115,3 +115,6 @@ export BUCKET="${BUCKET:-bucket1}"
 # >>> Codex installer >>>
 export PATH="/home/chiranjeevprasannaavv/.local/bin:$PATH"
 # <<< Codex installer <<<
+
+# Personal commands
+[[ :$PATH: == *":$HOME/bin:"* ]] || export PATH="$HOME/bin:$PATH"
