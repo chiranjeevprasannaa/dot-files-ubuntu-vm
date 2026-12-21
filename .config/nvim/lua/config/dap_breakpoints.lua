@@ -86,11 +86,13 @@ function M.setup(dap)
   dap.toggle_breakpoint = function(...)
     toggle(...)
     save_buffer(api.nvim_get_current_buf())
+    require("dapui").elements.breakpoints.render()
   end
   dap.clear_breakpoints = function()
     clear()
     saved = {}
     write()
+    require("dapui").elements.breakpoints.render()
   end
 
   -- The DAP UI also edits signs directly, bypassing dap.toggle_breakpoint.
@@ -123,38 +125,113 @@ function M.setup(dap)
   end
 end
 
-function M.list()
+local function entries()
   local items = {}
   for path, points in pairs(saved) do
+    local buf = vim.fn.bufnr(path)
+    if vim.fn.bufloaded(buf) == 1 then
+      points = require("dap.breakpoints").get(buf)[buf] or {}
+    end
     for _, point in ipairs(points) do
       local detail = point.condition or point.logMessage or point.hitCondition
-      local label = vim.fn.fnamemodify(path, ":~:.") .. ":" .. point.line
-      table.insert(items, { path = path, line = point.line, label = label .. (detail and "  " .. detail or "") })
+      local suffix = ":" .. point.line .. (detail and "  " .. detail or "")
+      table.insert(items, { path = path, line = point.line, suffix = suffix })
     end
-  end
-  if #items == 0 then
-    vim.notify("No breakpoints set")
-    return
   end
   table.sort(items, function(a, b)
     return a.path < b.path or (a.path == b.path and a.line < b.line)
   end)
+  return items
+end
+
+local function jump(item)
+  if item then
+    if vim.fn.filereadable(item.path) == 0 then
+      vim.notify("Missing source file: " .. item.path, vim.log.levels.WARN)
+      return
+    end
+    vim.cmd.edit(vim.fn.fnameescape(item.path))
+    api.nvim_win_set_cursor(0, { math.min(item.line, api.nvim_buf_line_count(0)), 0 })
+    vim.cmd("normal! zvzz")
+  end
+end
+
+function M.list()
+  local items = entries()
+  if #items == 0 then
+    vim.notify("No breakpoints set")
+    return
+  end
   vim.ui.select(items, {
     prompt = "Jump to breakpoint",
     format_item = function(item)
-      return item.label
+      return vim.fn.fnamemodify(item.path, ":~:.") .. item.suffix
     end,
-  }, function(item)
-    if item then
-      if vim.fn.filereadable(item.path) == 0 then
-        vim.notify("Missing source file: " .. item.path, vim.log.levels.WARN)
-        return
-      end
-      vim.cmd.edit(vim.fn.fnameescape(item.path))
-      api.nvim_win_set_cursor(0, { math.min(item.line, api.nvim_buf_line_count(0)), 0 })
-      vim.cmd("normal! zvzz")
+  }, jump)
+end
+
+-- One row per breakpoint, including saved sources that aren't open yet.
+function M.pane(element, dap)
+  local rows = {}
+  local function render()
+    local buf = element.buffer()
+    rows = entries()
+    local lines = {}
+    for i, item in ipairs(rows) do
+      lines[i] = vim.fn.fnamemodify(item.path, ":t") .. item.suffix
     end
-  end)
+    vim.bo[buf].modifiable = true
+    api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+    vim.bo[buf].modifiable = false
+  end
+  element.render = render
+
+  local function remove()
+    local first, last = vim.fn.line("."), vim.fn.line(".")
+    if vim.fn.mode() ~= "n" then
+      local anchor = vim.fn.line("v")
+      first, last = math.min(first, anchor), math.max(last, anchor)
+      vim.cmd("normal! " .. string.char(27))
+    end
+    local bp = require("dap.breakpoints")
+    local changed = {}
+    for i = first, last do
+      local item = rows[i]
+      if item then
+        local buf = vim.fn.bufadd(item.path)
+        vim.fn.bufload(buf)
+        bp.remove(buf, item.line)
+        changed[buf] = true
+      end
+    end
+    for buf in pairs(changed) do
+      changed[buf] = bp.get(buf)[buf] or {}
+      save_buffer(buf)
+    end
+    for _, session in pairs(dap.sessions()) do
+      session:set_breakpoints(changed)
+    end
+    render()
+  end
+
+  local opts = { buffer = element.buffer(), nowait = true }
+  vim.keymap.set("n", "v", "V", opts)
+  vim.keymap.set({ "n", "x" }, "x", remove, opts)
+  vim.keymap.set("n", "l", function()
+    local item = rows[vim.fn.line(".")]
+    if not item then
+      return
+    end
+    for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do
+      local buf = api.nvim_win_get_buf(win)
+      if vim.bo[buf].buftype == "" or vim.bo[buf].filetype == "snacks_dashboard" then
+        api.nvim_set_current_win(win)
+        return jump(item)
+      end
+    end
+    vim.cmd("vnew")
+    jump(item)
+  end, opts)
 end
 
 return M
