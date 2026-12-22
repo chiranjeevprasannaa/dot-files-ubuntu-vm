@@ -1,10 +1,11 @@
 #!/usr/bin/python3
-"""Usage: uftrace-rgw {start|stop|status|tui|replay|help}
+"""Usage: uftrace-rgw {start|stop|status|tui|replay|web|help}
 start   Replace vstart client.rgw.8000 with a foreground RGW under uftrace -P.
 stop    Finalize the recording and restore normal RGW (also retries recovery)
 status  Show RGW and recording state
 tui     Browse the active or latest readable recording
 replay  Print that recording (pipe to less for large traces)
+web     Serve a finished trace locally (web --help for options)
 Tracing uses synchronous Beast and focuses on RGW handlers, RGWOp and
 bucket listing. Broader AArch64 patches crashed this build.
 Recordings stay in ~/traces/rgw. Monitor disk space and stop promptly.
@@ -225,6 +226,14 @@ def main(cmd):
     lock = (root/'.lock').open('a')
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     s = json.loads(state.read_text()) if state.exists() else None
+    if cmd == "web":
+        import uftrace_rgw_web
+        if s:
+            owner = "uftrace-rgw-src" if s.get("source") else "uftrace-rgw"
+            sys.exit(f"Recording active or unfinished. Run {owner} stop first.")
+        run, options = uftrace_rgw_web.select_run(history, uf)
+        lock.close()
+        return uftrace_rgw_web.show(run, uf, options)
     if cmd in ('tui', 'replay'):
         recordings = (p.parent/'data' for p in history.glob('*/process.json'))
         dirs = sorted((d for d in recordings if d.is_dir()),
@@ -260,7 +269,7 @@ def main(cmd):
         print('No active session. RGW unchanged.')
 
 
-if len(sys.argv) != 2 or sys.argv[1] not in ('start','stop','status','tui','replay'):
+if sys.argv[1:2] != ["web"] and (len(sys.argv) != 2 or sys.argv[1] not in ('start','stop','status','tui','replay')):
     print(__doc__.replace('uftrace-rgw', command).replace('~/traces/rgw', str(history)))
     if source:
         print('Replay shows function source locations where available, not statement coverage.')

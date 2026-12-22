@@ -1,0 +1,254 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>RGW trace</title><style>
+:root{color-scheme:light;--bg:#f6f8f7;--card:#fff;--ink:#17231f;--mut:#5c6b66;--line:#8a9a94;--obs:#b3261e;--hl:#ffefb0;--kw:#0b5cad}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#111a17;--card:#19241f;--ink:#e3ece8;--mut:#9aaba5;--line:#566861;--obs:#ff8a7a;--hl:#4a4214;--kw:#82bfff}}
+body{background:var(--bg);color:var(--ink);font:15px/1.55 system-ui,sans-serif;max-width:1000px;margin:auto;padding:20px}
+input,button{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:4px;padding:4px 9px}
+.k{margin-left:14px;padding-left:16px;border-left:2px dashed var(--line)}.n{margin:10px 0}.card{background:var(--card);border:1px dashed var(--line);border-radius:4px;padding:8px 12px}
+.ob>.card{border:2px solid var(--obs)}.cur>.card{outline:3px solid var(--kw)}h3{font:600 15px ui-monospace,monospace;margin:0;overflow-wrap:anywhere}.m{color:var(--mut);font-size:13px}
+pre{font:12px/1.5 ui-monospace,monospace;overflow:auto;margin:6px 0;max-height:60vh}pre i{color:var(--mut);font-style:normal;display:inline-block;width:4.5em;user-select:none}mark{background:var(--hl);color:inherit;display:inline-block;min-width:100%}b.w{color:var(--kw)}code{overflow-wrap:anywhere}
+:root{--route:#7a4bd8;--auth:#b86e00;--perm:#2f6fed;--op:#0f8a7e;--reply:#3d8b37;--sal:#c2397a;--rados:#c8432b;--gap:#8b97a3}
+html{scroll-behavior:smooth}body{max-width:1150px;padding-bottom:110px}
+#tl{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px}
+.r{display:grid;grid-template-columns:minmax(0,310px) 1fr 76px;gap:10px;align-items:center;width:100%;border:0;background:none;padding:3px 4px;text-align:left;cursor:pointer;font:12px ui-monospace,monospace}
+.r:hover,.r.on{background:var(--hl)}.r span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tr{position:relative;height:16px}.tr i{position:absolute;top:0;bottom:0;min-width:4px;border-radius:3px;background:var(--c)}
+.gap i{background:repeating-linear-gradient(45deg,var(--gap) 0 4px,transparent 4px 8px)}
+#ex{position:sticky;bottom:80px;background:var(--card);border:2px solid var(--c,var(--line));border-radius:8px;padding:10px 14px;margin-top:8px}
+.k{margin-left:34px;padding-left:24px;border-left:3px dashed var(--c,var(--line))}.ob>.k{border-left-style:solid}
+.n{position:relative;margin:14px 0}.k>.n::before{content:"";position:absolute;left:-24px;top:22px;width:24px;border-top:3px solid var(--c)}
+.n>.card{border:1px dashed var(--c);border-left:8px solid var(--c);border-radius:8px;background:color-mix(in srgb,var(--c) 8%,var(--card))}
+.ob>.card{border:2px solid var(--c);border-left-width:8px}h3{color:var(--c)}
+#dock{position:fixed;left:50%;bottom:12px;transform:translateX(-50%);display:flex;flex-wrap:wrap;justify-content:center;gap:6px;width:max-content;max-width:96vw;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:8px;box-shadow:0 6px 24px #0005;z-index:9}
+#dock button{cursor:pointer}#q{width:150px}
+@media(max-width:650px){.r{grid-template-columns:1fr 60px}.tr{grid-column:1/-1;order:3}.k{margin-left:10px;padding-left:14px}.k>.n::before{left:-14px;width:14px}}
+*{box-sizing:border-box}
+select{font:inherit;max-width:100%;padding:7px;border-radius:6px;background:var(--card);color:inherit}
+button,summary{cursor:pointer}a,summary{color:var(--kw)}
+h1,h2{margin-bottom:.25em}p{margin:.4em 0 .8em;white-space:pre-wrap}
+body{overflow-wrap:anywhere}
+.r{content-visibility:auto;contain-intrinsic-size:auto 23px}
+.r small{text-align:right;font-size:inherit}
+.tr{background:linear-gradient(90deg,var(--line) 1px,transparent 1px) 0 0/25% 100%;border-right:1px solid var(--line)}
+.tr i{min-width:2px;max-width:100%}
+.axis{position:sticky;top:0;background:var(--card);z-index:1;content-visibility:visible}
+.axis span:nth-child(2){display:flex;justify-content:space-between}
+#ex{max-height:36vh;overflow:auto;z-index:2}
+#ex strong{font-family:monospace}
+#legend{display:flex;gap:14px;flex-wrap:wrap;margin:10px 0}
+#legend span{border-left:6px solid var(--c);padding-left:6px}
+#warning{border-left:5px solid var(--auth);padding-left:10px}
+#warning:empty{display:none}
+.n>.card{content-visibility:auto;contain-intrinsic-size:auto 90px}
+.card button{font-size:13px;margin:5px 0}
+.k{margin-left:min(3vw,34px);padding-left:20px}
+.k>.n::before{width:20px;left:-20px}
+.k.deep{margin-left:0;padding-left:5px}
+.k.deep>.n::before{width:5px;left:-5px}
+.n:not(.ob)>.card{border-left-style:dashed}
+@media(prefers-color-scheme:dark){:root{--route:#bb99ff;--op:#54d8c2;--sal:#ff8ec3;--rados:#ff9886;--perm:#8bb6ff;--gap:#a5b8c9}}
+@media(max-width:650px){
+body{padding:10px 10px 165px}#dock{font-size:13px;gap:4px}#dock button{padding:4px}
+.k{margin-left:6px;padding-left:9px}.k>.n::before{width:9px;left:-9px}
+.r{contain-intrinsic-size:auto 46px}.axis span:nth-child(2){grid-row:2;grid-column:1/-1}
+#ex{bottom:130px}.n>.card{padding:6px}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+<h1>RGW request trace</h1>
+<p class="m" id="meta"></p><p id="warning"></p>
+<label>Request <select id="picker"></select></label>
+<label><input type="checkbox" id="noise"> Show getters</label>
+<div id="legend" class="m"></div>
+<h2 id="time">Timeline</h2>
+<p class="m" id="stats"></p>
+<section><div id="tl"></div><div id="ex" aria-live="polite"></div></section>
+<h2 id="flow">Call flow</h2>
+<p class="m">Solid borders show recorded calls. Dashed borders show source-only calls without timing.</p>
+<div id="tree"></div>
+<nav id="dock"><button id="topBtn">Top</button><button id="timeline">Timeline</button><button id="flowBtn">Flow</button>
+<input type="search" id="q" placeholder="Find function" aria-label="Find function">
+<span id="count"></span><button id="prev">Previous (K)</button><button id="next">Next (J)</button>
+<button id="expand">Expand code</button><button id="collapse">Collapse code</button></nav>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+function el(tag,cls='',text=''){
+  const e=document.createElement(tag);
+  e.className=cls; e.textContent=text; return e;
+}
+const colors={'REST':'route','Operation':'op','SAL':'sal','RADOS':'rados','OSD class':'perm','Other':'gap'};
+function layer(name){
+  if(/cls_|^cls::|OSDClass/.test(name))return 'OSD class';
+  if(/::sal::|^SAL/.test(name))return 'SAL';
+  if(/rados/i.test(name))return 'RADOS';
+  if(/^RGWHandler|^RGWREST|^process_request/.test(name))return 'REST';
+  return /^RGW/.test(name)?'Operation':'Other';
+}
+function paint(e,key){e.style.setProperty('--c','var(--'+colors[key]+')')}
+for(const key in colors){
+  const badge=el('span','',key);paint(badge,key);$('legend').append(badge);
+}
+const fmt=u=>u>=1000?(u/1000).toFixed(2)+' ms':Number(u.toFixed(3))+' µs';
+const locationOf=(s,hint)=>s?s.file+' · '+s.start+'–'+s.end:
+  'Source unresolved'+(hint?' · recorded at '+hint:'');
+let data,notes={},request,roots,groups,current,expanded=false,activeRow;
+function build(){
+  request=data.requests[$('picker').selectedIndex];
+  roots=[];groups=[];current=null;activeRow=null;
+  const parents=[],rows=[];
+  let covered=request.start;
+  for(const c of request.calls){
+    const parent=parents[c.parent];
+    if(c.start-covered>500){
+      rows.push({name:'Not recorded',gap:true,start:covered,end:c.start,depth:0});
+    }
+    covered=Math.max(covered,c.end);
+    if(!$('noise').checked && /::(get_cct|get_subsys|gen_prefix|get_type|name)(::cxx11)?$/.test(c.name)){
+      parents.push(parent);continue;
+    }
+    const siblings=parent?parent.children:roots;
+    let g=siblings.at(-1);
+    const key=c.source_key||c.name;
+    if(!g || g.key!==key || c.start-g.last>500){
+      g={name:c.name,parent,depth:parent?parent.depth+1:0,children:[],calls:[],total:0,
+         key,src:data.sources[key],hint:data.debug_locations?.[key],note:notes[c.name],id:'call'+groups.length};
+      siblings.push(g);groups.push(g);rows.push(g);
+    }
+    parents.push(g);g.calls.push(c);g.total+=c.end-c.start;g.last=c.end;
+  }
+  $('stats').textContent='Thread '+request.tid+' · '+fmt(request.duration)+' · '+request.calls.length+
+    ' calls. Times include nested calls and tracing overhead. Hatching marks gaps over 500 µs. Hover or select a row for details.';
+  $('tl').replaceChildren();$('tree').replaceChildren();
+  const axis=el('div','r axis m'),ticks=el('span');
+  for(let i=0;i<=4;i++)ticks.append(el('span','',(request.duration*i/4000).toFixed(2)));
+  axis.append(el('span','','Elapsed (ms)'),ticks,el('small','','Duration'));$('tl').append(axis);
+  for(const g of rows)row(g);
+  $('ex').textContent='Select a call to see its timing and source.';
+  for(const g of roots)branch(g,$('tree'));
+  search(0);
+}
+function title(g){return g.name+(g.calls?.length>1?' ×'+g.calls.length:'')}
+function row(g){
+  const r=el('button','r'+(g.gap?' gap':'')),track=el('span','tr'),label=el('span','',title(g));
+  label.style.paddingLeft=Math.min(g.depth*14,130)+'px';
+  paint(r,layer(g.name));
+  const pct=u=>100*u/(request.duration||1)+'%';
+  for(const c of g.calls||[g]){
+    const bar=el('i');bar.style.left=pct(c.start-request.start);bar.style.width=pct(c.end-c.start);
+    track.append(bar);
+    bar.onmouseenter=()=>inspect(c);
+    bar.onclick=e=>{e.stopPropagation();inspect(c)};
+  }
+  r.append(label,track,el('small','',fmt(g.gap?g.end-g.start:g.total)));
+  $('tl').append(r);
+  function inspect(c){
+    activeRow?.classList.remove('on');activeRow=r;r.classList.add('on');
+    const panel=$('ex');paint(panel,layer(g.name));
+    panel.replaceChildren(el('strong','',title(g)),document.createTextNode(
+      ' · '+fmt(c.end-c.start)+' · start +'+fmt(c.start-request.start)));
+    if(g.gap)return;
+    if(g.calls.length>1)panel.append(document.createTextNode(' · call '+(g.calls.indexOf(c)+1)+' of '+g.calls.length+' · total '+fmt(g.total)));
+    const a=el('a','','View in flow');a.href='#'+g.id;
+    a.onclick=e=>{e.preventDefault();focusCall(g)};
+    panel.append(el('div','m',locationOf(g.src,g.hint)),a);
+    explain(panel,g.note);
+  }
+  r.onmouseenter=r.onfocus=r.onclick=()=>inspect(g.calls?.[0]||g);
+}
+function explain(card,note){
+  for(const text of [note?.summary,note?.details])if(text)card.append(el('p','',text));
+}
+function code(card,src,hint){
+  card.append(el('div','m',locationOf(src,hint)));
+  if(!src)return;
+  const box=el('details');box.append(el('summary','','Source'));
+  box.ontoggle=()=>{
+    if(!box.open||box.querySelector('pre'))return;
+    const pre=el('pre');
+    src.code.replace(/\n$/,'').split('\n').forEach((line,i)=>{
+      pre.append(el('i','',src.start+i));
+      const tokens=/(\/\/.*$|"(?:\\.|[^"\\])*"|\b(?:if|else|return|int|void|const|auto|bool|while|do|for|switch|case|break|new|override|virtual|nullptr|true|false|class|struct)\b)/g;
+      line.split(tokens).forEach((part,j)=>{
+        if(j%2)pre.append(el('b',part.startsWith('/')?'m':'w',part));
+        else pre.append(part);
+      });
+      pre.append('\n');
+    });
+    box.append(pre);
+  };
+  card.append(box);box.open=expanded;
+}
+function branch(g,container){
+  const node=el('article','n ob'),card=el('div','card');
+  paint(node,layer(g.name));g.node=node;node.id=g.id;
+  node.append(card);container.append(node);
+  card.append(el('h3','',title(g)+' · '+fmt(g.total)));
+  explain(card,g.note);code(card,g.src,g.hint);
+  const extra=g.note?.source_only_calls||[];
+  if(!g.children.length&&!extra.length)return;
+  const btn=el('button'),kids=el('div','k'+(g.depth>=5?' deep':''));
+  card.append(btn);node.append(kids);
+  g.open=open=>{
+    if(open&&!kids.childElementCount){
+      for(const child of g.children)branch(child,kids);
+      for(const s of extra){
+        const n=el('article','n'),b=el('div','card');paint(n,layer(s.name));
+        b.append(el('h3','',s.name+' · source only'),el('p','',s.why));code(b,s);
+        n.append(b);kids.append(n);
+      }
+    }
+    kids.hidden=!open;btn.textContent=open?'Hide calls':'Show calls ('+(g.children.length+extra.length)+')';
+    btn.setAttribute('aria-expanded',String(open));
+  };
+  btn.onclick=()=>g.open(kids.hidden);g.open(groups.length<150&&g.depth<5);
+}
+function focusCall(g){
+  const path=[];
+  for(let p=g.parent;p;p=p.parent)path.push(p);
+  for(const p of path.reverse())p.open(true);
+  current?.node.classList.remove('cur');current=g;g.node.classList.add('cur');
+  g.node.firstChild.scrollIntoView({block:'center'});
+}
+function search(delta){
+  if(!groups)return;
+  const q=$('q').value.toLowerCase().trim();
+  const hits=groups.filter(g=>g.name.toLowerCase().includes(q));
+  let index=hits.indexOf(current);
+  if(delta&&hits.length){
+    index=index<0?(delta>0?0:hits.length-1):(index+delta+hits.length)%hits.length;
+    focusCall(hits[index]);
+  }
+  $('count').textContent=(index<0?'':index+1+'/')+hits.length;
+}
+$('q').oninput=()=>search(0);
+$('prev').onclick=()=>search(-1);$('next').onclick=()=>search(1);
+document.onkeydown=e=>{
+  if(e.altKey||e.ctrlKey||e.metaKey||!groups)return;
+  if(e.target===$('q')&&e.key==='Enter')search(e.shiftKey?-1:1);
+  if(e.target.matches('input,select'))return;
+  if(e.key.toLowerCase()==='j')search(1);
+  if(e.key.toLowerCase()==='k')search(-1);
+};
+for(const id of ['expand','collapse'])$(id).onclick=()=>{
+  expanded=id==='expand';document.querySelectorAll('details').forEach(d=>d.open=expanded);
+};
+$('topBtn').onclick=()=>scrollTo(0,0);
+$('timeline').onclick=()=>$('time').scrollIntoView();
+$('flowBtn').onclick=()=>$('flow').scrollIntoView();
+async function load(){
+  data=await (await fetch('data.json')).json();
+  const warnings=[];
+  if(data.newer.length)warnings.push('Sources newer than this trace: '+data.newer.join(', '));
+  if(!data.revision)warnings.push('Checkout revision unavailable.');
+  if(data.dirty)warnings.push('The checkout had local changes when the excerpts were saved.');
+  try{
+    const response=await fetch('explanations.json');
+    if(response.status===200)notes=(await response.json()).functions||{};
+  }catch{warnings.push('Could not load explanations.json.')}
+  $('warning').textContent=warnings.join('\n');
+  $('meta').textContent=data.trace+' · Snapshot '+(data.revision||'unknown')+
+    ' · '+data.scheduler.length+' scheduler intervals kept separate · '+data.unmatched+' unmatched events skipped';
+  for(const r of data.requests)$('picker').add(new Option(r.label+' · '+fmt(r.duration)+' · T'+r.tid));
+  $('picker').onchange=$('noise').onchange=build;build();
+}
+load().catch(error=>{$('warning').textContent='Cannot display trace. '+error.message});
+</script>

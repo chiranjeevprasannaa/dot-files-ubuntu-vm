@@ -1,0 +1,4 @@
+interface:
+  display_name: "RGW Trace Explain"
+  short_description: "Explain recorded RGW calls from a verified Ceph checkout"
+  default_prompt: "Use $rgw-trace-explain to annotate the latest RGW trace."
