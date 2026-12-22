@@ -1,47 +1,31 @@
 #!/usr/bin/python3
-"""Usage: uftrace-rgw {start|stop|status|tui|replay|web|help}
-start   Replace vstart client.rgw.8000 with a foreground RGW under uftrace -P.
-stop    Finalize the recording and restore normal RGW (also retries recovery)
-status  Show RGW and recording state
-tui     Browse the active or latest readable recording
-replay  Print that recording (pipe to less for large traces)
-web     Serve a finished trace locally (web --help for options)
-Tracing uses synchronous Beast and focuses on RGW handlers, RGWOp and
-bucket listing. Broader AArch64 patches crashed this build.
-Recordings stay in ~/traces/rgw. Monitor disk space and stop promptly.
-"""
+"""Unified vstart RGW tracing CLI."""
+
+import argparse
 import fcntl
 import hashlib
-import http.client
-import json
 import os
-from pathlib import Path
+import re
 import select
 import shutil
 import signal
 import subprocess as sp
 import sys
-import tempfile
 import time
+from pathlib import Path
 
-build = Path.home() / 'ceph/build'
-exe = str(build / 'bin/radosgw')
-conf = build / 'ceph.conf'
-pidfile = build / 'out/radosgw.8000.pid'
-root = Path.home() / 'traces/rgw'
-# Both entry points control one gateway, but browse separate histories.
-command = Path(sys.argv[0]).name
-source = command == 'uftrace-rgw-src'
-history = root.with_name('rgw-src') if source else root
-state = root / '.active'
-uf = '/usr/bin/uftrace'
-foreground = ['-f', '--rgw-beast-enable-async=false']
-# Exclude non-request code: patching messenger and watcher functions
-# crashes this AArch64 build. Beast coroutine migration breaks mcount.
-exclude = ('^[^R]|^R[^G]|^RG[^W]|^RGW[^LOH]|^RGWO[^p]|^RGWH[^a]|'
-           '^RGWL[^i]|^RGWLi[^s]|^RGWList[^B]')
-namespace = os.readlink('/proc/self/ns/pid')
-boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+import rgw_store as store
+
+build = Path.home() / "ceph/build"
+exe = str(build / "bin/radosgw")
+conf = build / "ceph.conf"
+pidfile = build / "out/radosgw.8000.pid"
+root = store.ROOT
+state = root / ".active"
+uf = store.UF
+foreground = ["-f", "--rgw-beast-enable-async=false"]
+namespace = os.readlink("/proc/self/ns/pid")
+boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
 
 
 def check(ok, message):
@@ -50,13 +34,13 @@ def check(ok, message):
 
 
 def fields(path):
-    return [os.fsdecode(x) for x in path.read_bytes().rstrip(b'\0').split(b'\0')]
+    return [os.fsdecode(x) for x in path.read_bytes().rstrip(b"\0").split(b"\0")]
 
 
 def identity(pid):
     try:
-        stat = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()
-        if stat[0] != 'Z':
+        stat = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        if stat[0] != "Z":
             return [pid, stat[19], boot]
     except (FileNotFoundError, ProcessLookupError):
         pass
@@ -69,91 +53,111 @@ def alive(token):
 def gateways():
     # Scan even when the pid file is stale or -f has not written it.
     found = []
-    for p in Path('/proc').glob('[0-9]*'):
+    for p in Path("/proc").glob("[0-9]*"):
         try:
-            if p.stat().st_uid != os.getuid() or os.readlink(p/'exe') != exe:
+            if p.stat().st_uid != os.getuid() or os.readlink(p / "exe") != exe:
                 continue
             token = identity(int(p.name))
-            args = fields(p/'cmdline')
-            if token and 'client.rgw.8000' in args:
-                check(args[0] == exe and ['-c', str(conf)] == args[1:3]
-                      and '--pid-file=' + str(pidfile) in args
-                      and '--rgw_frontends=beast port=8000' in args
-                      and args[args.index('-n')+1] == 'client.rgw.8000',
-                      f'Unexpected RGW arguments for PID {p.name}')
-                parent = int((p/'stat').read_text().rsplit(')', 1)[1].split()[1])
+            args = fields(p / "cmdline")
+            if token and "client.rgw.8000" in args:
+                check(
+                    args[0] == exe
+                    and ["-c", str(conf)] == args[1:3]
+                    and "--pid-file=" + str(pidfile) in args
+                    and "--rgw_frontends=beast port=8000" in args
+                    and args[args.index("-n") + 1] == "client.rgw.8000",
+                    f"Unexpected RGW arguments for PID {p.name}",
+                )
+                parent = int((p / "stat").read_text().rsplit(")", 1)[1].split()[1])
                 if alive(token):
                     found.append((token, args, parent))
         except (FileNotFoundError, ProcessLookupError, PermissionError):
             continue
-    check(len(found) <= 1, 'Multiple matching gateways. Resolve manually.')
+    check(len(found) <= 1, "Multiple matching gateways. Resolve manually.")
     return found[0] if found else None
 
 
 def traced(g, s):
-    return (g and s and g[1] == s['args'] + foreground
-            and (g[0] == s.get('target') or
-                 (alive(s.get('writer')) and g[2] == s['writer'][0])))
+    return (
+        g
+        and s
+        and g[1] == s["args"] + foreground
+        and (g[0] == s.get("target") or (alive(s.get("writer")) and g[2] == s["writer"][0]))
+    )
 
 
 def terminate(g):
     fd = os.pidfd_open(g[0][0])
     try:
-        check(gateways() == g, 'RGW changed during operation')
+        check(gateways() == g, "RGW changed during operation")
         signal.pidfd_send_signal(fd, signal.SIGTERM)
-        check(select.select([fd], [], [], 150)[0], 'RGW still shutting down. Retry stop.')
+        check(select.select([fd], [], [], 150)[0], "RGW still shutting down. Retry stop.")
     finally:
         os.close(fd)
 
 
-def ready():
-    conn = http.client.HTTPConnection('127.0.0.1', 8000, timeout=2)
-    try:
-        conn.request('GET', '/')
-        r = conn.getresponse()
-        return r.status == 200 and b'ListAllMyBucketsResult' in r.read()
-    except (OSError, http.client.HTTPException):
-        return False
-    finally:
-        conn.close()
+def ready(g):
+    # Require exclusive ownership, including any SO_REUSEPORT listeners.
+    pid = g[0][0]
+    rows = sp.check_output(["ss", "-Hlnpt", "sport = :8000"], text=True).splitlines()
+    return (
+        any(row.split()[3] in ("0.0.0.0:8000", "127.0.0.1:8000", "*:8000") for row in rows)
+        and all(set(re.findall(r"pid=(\d+),", row)) == {str(pid)} for row in rows)
+        and alive(g[0])
+    )
 
 
 def save(s):
-    tmp = root / '.new'
-    tmp.write_text(json.dumps(s))
-    tmp.replace(state)
+    store.write(state, s)
 
 
 def launch(s, record):
-    run = Path(s['run'])
-    args = s['args']
+    run = Path(s["run"])
+    args = s["args"]
     if record:
-        flags = ['--srcline'] if s.get('source') else []
-        args = [uf, 'record', *flags, '-P.', '--no-libcall', '-U', exclude,
-                '-d', str(run/'data')] + args + foreground
-    check(not gateways(), 'Another RGW appeared')
-    with (run/'launch.log').open('ab') as log:
-        proc = sp.Popen(args, cwd=s['cwd'], env=s['env'], umask=s['mask'],
-                        stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT,
-                        start_new_session=True)
+        args = store.command(s["profile"], run, args + foreground)
+        check(not (run / "data").exists(), "Recording data already exists")
+    check(not gateways(), "Another RGW appeared")
+    with (run / "launch.log").open("ab") as log:
+        proc = sp.Popen(
+            args,
+            cwd=s["cwd"],
+            env=s["env"],
+            umask=s["mask"],
+            stdin=sp.DEVNULL,
+            stdout=log,
+            stderr=sp.STDOUT,
+            start_new_session=True,
+        )
     if record:
-        s['writer'] = identity(proc.pid)
+        s["writer"] = identity(proc.pid)
         save(s)
     deadline = time.monotonic() + (180 if record else 60)
     while time.monotonic() < deadline:
         code = proc.poll()
-        check(code is None or (not record and code == 0), f'Launcher exited ({code})')
+        check(code is None or (not record and code == 0), f"Launcher exited ({code})")
         g = gateways()
-        if g and (traced(g, s) if record else g[1] == s['args']) and ready() and alive(g[0]):
+        if g and (traced(g, s) if record else g[1] == s["args"]) and ready(g):
             if record:
-                s['target'] = g[0]
+                s["target"] = g[0]
                 save(s)
-                (run/'process.json').write_text(json.dumps(
-                    {k:s[k] for k in ('target','writer','args','cwd')}))
-            print(f"RGW ready (PID {g[0][0]})" + (f" tracing to {run}/data" if record else ''))
+                meta = store.metadata(run)
+                meta.update(
+                    state="active",
+                    pid=g[0][0],
+                    writer=proc.pid,
+                    ready=time.time(),
+                    wall_offset=time.time() - time.monotonic(),
+                    cursor=store.log_cursor(),
+                )
+                store.write(run / "metadata.json", meta)
+            print(
+                f"RGW ready at 127.0.0.1:8000 (PID {g[0][0]})"
+                + (f" tracing to {run}/data" if record else "")
+            )
             return
-        time.sleep(.5)
-    raise RuntimeError('Timed out waiting for S3')
+        time.sleep(0.5)
+    raise RuntimeError("Timed out waiting for exclusive RGW listener on 127.0.0.1:8000")
 
 
 def restore(s):
@@ -161,54 +165,153 @@ def restore(s):
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, lambda *_: None)
     g = gateways()
+    run = Path(s["run"])
+    owned = bool(traced(g, s) and ready(g))
+    stopped = time.time()
     if traced(g, s):
-        check(os.access(exe, os.X_OK) and Path(s['cwd']).is_dir()
-              and hashlib.sha256(conf.read_bytes()).hexdigest() == s['config'],
-              'Build or configuration changed. Check vstart before stopping RGW.')
+        check(
+            os.access(exe, os.X_OK)
+            and Path(s["cwd"]).is_dir()
+            and hashlib.sha256(conf.read_bytes()).hexdigest() == s["config"],
+            "Build or configuration changed. Check vstart before stopping RGW.",
+        )
         terminate(g)
-    elif g and g[0] == s['original'] and not ready():
-        check(select.select([os.pidfd_open(g[0][0])], [], [], 150)[0],
-              'Original RGW is still shutting down. Retry stop.')
+    elif g and g[0] == s["original"] and not ready(g):
+        check(
+            select.select([os.pidfd_open(g[0][0])], [], [], 150)[0],
+            "Original RGW is still shutting down. Retry stop.",
+        )
     for _ in range(180):
-        if not alive(s.get('writer')):
+        if not alive(s.get("writer")):
             break
-        time.sleep(.5)
+        time.sleep(0.5)
     g = gateways()
     if not g:
-        check(boot == s['original'][2] and hashlib.sha256(conf.read_bytes()).hexdigest() == s['config'],
-              'Boot or Ceph configuration changed. Check vstart before restoring.')
+        check(
+            boot == s["original"][2]
+            and hashlib.sha256(conf.read_bytes()).hexdigest() == s["config"],
+            "Boot or Ceph configuration changed. Check vstart before restoring.",
+        )
         launch(s, False)
     else:
-        check(g[1] == s['args'] and ready(), 'Unexpected or unavailable RGW. Inspect status.')
-        print('Normal RGW already running')
-    check(not alive(s.get('writer')), 'uftrace still finalizing. Retry stop.')
-    if s.get('source') and not (Path(s['run'])/'data/radosgw.dbg').exists():
-        print(f"Source metadata missing. Check {s['run']}/launch.log", file=sys.stderr)
+        check(g[1] == s["args"] and ready(g), "Unexpected or unavailable RGW. Inspect status.")
+        print("Normal RGW already running")
+    check(not alive(s.get("writer")), "uftrace still finalizing. Retry stop.")
     state.unlink()
-    print('Recording location:', Path(s['run'])/'data')
+    print("Recording location:", run / "data", flush=True)
+    m = store.metadata(run)
+    m.update(
+        state="finalizing",
+        completed=store.now(),
+        owned_at_stop=owned,
+        duration=round(stopped - m.get("ready", stopped), 3),
+    )
+    m["access"] = store.access(m.pop("cursor", None))
+    m["clock_drift"] = round(time.time() - time.monotonic() - m.get("wall_offset", 0), 6)
+    store.write(run / "metadata.json", m)
+    if not owned or not m.get("pid"):
+        m["state"] = "interrupted"
+        store.write(run / "metadata.json", m)
+        raise RuntimeError(
+            "Capture interrupted or listener ownership unverified. Normal RGW restored. Use rebuild to inspect recoverable data."
+        )
+    rebuild(run)
 
 
-def start(g):
-    check(g, 'No matching vstart RGW. Start normal vstart RGW first.')
+def rebuild(run):
+    import rgw_analysis
+
+    meta = store.metadata(run)
+    try:
+        rgw_analysis.analyze(run, meta)
+    except BaseException:
+        if meta.get("state") != "empty":
+            meta.update(state="analysis failed")
+        store.write(run / "metadata.json", meta)
+        print(
+            f"Native data retained. Check {run}/launch.log and retry uftrace-rgw rebuild --open {run.name}",
+            file=sys.stderr,
+        )
+        raise
+    print(f"{meta['count']} request(s):", ", ".join(meta["operations"]))
+    for warning in meta["warnings"]:
+        print("Warning:", warning, file=sys.stderr)
+
+
+def start(g, opts):
+    check(g, "No matching vstart RGW. Start normal vstart RGW first.")
     token, args, parent = g
-    p = Path(f'/proc/{token[0]}')
-    check(parent == 1 and '-f' not in args and '--foreground' not in args,
-          'Expected unsupervised daemon. Check ceph-run or other supervisor.')
-    listeners = sp.check_output(['ss', '-Hlnpt', 'sport = :8000'], text=True)
-    check(f'pid={token[0]},' in listeners and ready(), 'Check RGW port 8000 and S3')
+    p = Path(f"/proc/{token[0]}")
+    check(
+        parent == 1 and "-f" not in args and "--foreground" not in args,
+        "Expected unsupervised daemon. Check ceph-run or other supervisor.",
+    )
+    check(ready(g), "Expected RGW to own 127.0.0.1:8000 exclusively")
     if not pidfile.exists() or pidfile.read_text().strip() != str(token[0]):
-        print('Ignoring stale pid file. Verified the port owner.', file=sys.stderr)
-    check(shutil.disk_usage(root).free > 2*1024**3, 'Less than 2 GiB free for traces')
-    check(os.access(uf, os.X_OK), 'Missing /usr/bin/uftrace')
-    env = dict(x.split('=', 1) for x in fields(p/'environ'))
-    mask = int((p/'status').read_text().split('Umask:')[1].split()[0], 8)
-    if source:
-        sections = sp.check_output(['readelf', '-SW', exe], text=True)
-        check('.debug_line ' in sections and '.debug_info ' in sections,
-              'RGW needs DWARF debug information for source locations.')
-    run = tempfile.mkdtemp(prefix=time.strftime('%Y%m%d-%H%M%S-'), dir=history)
-    s = dict(source=source, namespace=namespace, original=token, args=args, cwd=os.readlink(p/'cwd'), env=env,
-             mask=mask, run=run, config=hashlib.sha256(conf.read_bytes()).hexdigest())
+        print("Ignoring stale pid file. Verified the port owner.", file=sys.stderr)
+    check(shutil.disk_usage(root).free > 2 * 1024**3, "Less than 2 GiB free for traces")
+    check(os.access(uf, os.X_OK), "Missing /usr/bin/uftrace")
+    env = dict(x.split("=", 1) for x in fields(p / "environ"))
+    mask = int((p / "status").read_text().split("Umask:")[1].split()[0], 8)
+    sections = sp.check_output(["readelf", "-SW", exe], text=True)
+    check(
+        ".debug_line " in sections and ".debug_info " in sections,
+        "RGW needs DWARF debug information",
+    )
+    # uftrace embeds argv in native info. Refuse unexpected flags rather than recording secrets.
+    check(
+        args[3:]
+        == [
+            a
+            for a in args[3:]
+            if a in ("-n", "client.rgw.8000")
+            or a.startswith(
+                (
+                    "--log-file=/",
+                    "--admin-socket=/",
+                    "--pid-file=/",
+                    "--rgw_luarocks_location=/",
+                    "--rgw_frontends=beast port=8000",
+                )
+            )
+        ],
+        "Unexpected RGW flags. Check for sensitive arguments.",
+    )
+    check(
+        "UFTRACE_ARGS" not in env and not any(k.startswith("UFTRACE_") for k in env),
+        "Unexpected uftrace overrides in daemon environment",
+    )
+    if opts.profile == "deep":
+        print(
+            "Deep tracing adds patches, scalar arguments and memory events. Expect higher overhead and disk use.",
+            flush=True,
+        )
+    run, m = store.reserve(opts.name, opts.profile)
+    build_id = re.search(r"Build ID: (\w+)", sp.check_output(["readelf", "-n", exe], text=True))
+    config = store.digest(conf)
+    m.update(
+        store.checkout(),
+        command=store.command(opts.profile, run, args + foreground),
+        executable=exe,
+        build_id=build_id[1] if build_id else None,
+        endpoint="127.0.0.1:8000",
+        config_sha256=config,
+        original_pid=token[0],
+        instrumentation=store.PROFILES[opts.profile],
+    )
+    store.write(run / "metadata.json", m)
+    s = dict(
+        profile=opts.profile,
+        namespace=namespace,
+        original=token,
+        args=args,
+        cwd=os.readlink(p / "cwd"),
+        env=env,
+        mask=mask,
+        run=str(run),
+        config=config,
+    )
+    check(ready(g), "RGW listener changed")
     save(s)
     try:
         terminate(g)
@@ -219,72 +322,223 @@ def start(g):
         raise
 
 
-def main(cmd):
+NATIVE = {
+    "info": "Show native build, session and task information",
+    "replay": "Replay measured calls with source lines and any scalar captures",
+    "report": "Show native inclusive/self times and call counts",
+    "graph": "Show native call graph",
+    "tui": "Open native interactive trace browser (O for source)",
+}
+
+
+def parser():
+    p = argparse.ArgumentParser(
+        description="Source-aware RGW tracing in ~/uftrace-rgw-traces. Use help for all options.",
+        epilog="Default traces synchronous request handlers, operations and selected storage calls. Deep adds writer paths, numeric values and memory events with higher overhead. Stop promptly.",
+    )
+    commands = p.add_subparsers(dest="cmd")
+    descriptions = {
+        "start": "Replace normal vstart RGW with traced RGW",
+        "stop": "Restore RGW, finalize and index (retry for recovery)",
+        "status": "Show RGW, listener and recording state",
+        "list": "List saved recordings, newest first",
+        "clean": "Delete managed recordings after confirmation",
+        "web": "Open local trace explorer (Ctrl-C to stop)",
+        "rebuild": "Regenerate reports and analysis from native data",
+        "import": "Copy a legacy recording without changing it",
+        **NATIVE,
+        "help": "Show all commands and options",
+    }
+    for cmd, desc in descriptions.items():
+        q = commands.add_parser(cmd, help=desc, description=desc)
+        if cmd in ("start", "import"):
+            q.add_argument(
+                "--name", help="Unique recording name (default timestamp and random suffix)"
+            )
+        if cmd in ("start", "list"):
+            q.add_argument(
+                "--profile",
+                choices=store.PROFILES,
+                default="default" if cmd == "start" else None,
+                help="Capture mode (default or deep)"
+                if cmd == "start"
+                else "Only list this profile",
+            )
+        if cmd == "import":
+            q.add_argument(
+                "directory", type=Path, help="Existing run under ~/traces/rgw or ~/traces/rgw-src"
+            )
+        if cmd in (*NATIVE, "web", "rebuild"):
+            q.add_argument(
+                "--open", metavar="NAME", help="Exact trace name (default latest complete)"
+            )
+        if cmd == "web":
+            q.add_argument(
+                "--port",
+                type=int,
+                default=8080,
+                help="Loopback port, default 8080, 0 for automatic",
+            )
+            q.add_argument(
+                "--host",
+                choices=["127.0.0.1", "::1", "localhost"],
+                default="127.0.0.1",
+                help="Loopback address",
+            )
+            q.add_argument(
+                "--no-open", action="store_true", help="Print URL without starting a browser"
+            )
+        if cmd == "clean":
+            q.add_argument(
+                "--yes", action="store_true", help="Skip confirmation for all managed traces"
+            )
+    if sys.argv[1:] == ["help"]:
+        p.print_help()
+        for q in commands.choices.values():
+            print()
+            q.print_help()
+        sys.exit()
+    return p
+
+
+def legacy(opts):
+    src = opts.directory.expanduser().resolve()
+    check(
+        src.parent in [Path.home() / "traces" / n for n in ("rgw", "rgw-src")],
+        "Expected legacy run directory",
+    )
+    sizes = store.native_files(src)
+    check(
+        shutil.disk_usage(root).free > sum(sizes.values()) + 512 * 1024**2,
+        "Insufficient disk space",
+    )
+    run, m = store.reserve(opts.name, "legacy")
+    m.update(legacy=src.name, completed=store.now(), state="importing")
+    store.write(run / "metadata.json", m)
+    shutil.copytree(src / "data", run / "data", symlinks=True)
+    old = src / "web/explanations.json"
+    if old.is_file() and not old.is_symlink() and not old.parent.is_symlink():
+        store.write(run / "explanations.json", store.read(old))
+    rebuild(run)
+
+
+def main():
+    p = parser()
+    o = p.parse_args()
+    cmd = o.cmd
+    if not cmd:
+        return p.print_help()
     os.umask(0o077)
-    root.mkdir(parents=True, exist_ok=True)
-    history.mkdir(parents=True, exist_ok=True)
-    lock = (root/'.lock').open('a')
+    store.init()
+    lock = os.open(root / ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    s = json.loads(state.read_text()) if state.exists() else None
+    s = store.read(state) if state.exists() else None
+    if s is not None:
+        check(
+            isinstance(s, dict) and all(k in s for k in ("original", "run", "namespace")),
+            "Invalid recovery state. Inspect private .active file.",
+        )
+        check(store.path_for(Path(s["run"]).name) == Path(s["run"]), "Invalid recovery directory")
+    if cmd == "list":
+        for r in store.catalog():
+            if not o.profile or r.get("profile") == o.profile:
+                print(
+                    r["name"],
+                    r.get("created", "?"),
+                    r.get("profile", "?"),
+                    r["state"],
+                    str(r.get("duration") if r.get("duration") is not None else "?") + "s",
+                    r.get("count") if r.get("count") is not None else "?",
+                    "requests",
+                    f"{r.get('size', 0) / 1048576:.1f} MiB",
+                    ", ".join(r.get("operations") or []),
+                )
+        return
+    if cmd in NATIVE:
+        run = store.select(o.open, not o.open)
+        store.native_files(run)
+        print("Opening", run, file=sys.stderr)
+        flags = ["--srcline"] if cmd == "replay" else []
+        os.execv(uf, [uf, cmd, *flags, "-d", str(run / "data")])
     if cmd == "web":
         import uftrace_rgw_web
-        if s:
-            owner = "uftrace-rgw-src" if s.get("source") else "uftrace-rgw"
-            sys.exit(f"Recording active or unfinished. Run {owner} stop first.")
-        run, options = uftrace_rgw_web.select_run(history, uf)
-        lock.close()
-        return uftrace_rgw_web.show(run, uf, options)
-    if cmd in ('tui', 'replay'):
-        recordings = (p.parent/'data' for p in history.glob('*/process.json'))
-        dirs = sorted((d for d in recordings if d.is_dir()),
-                      key=lambda d: d.stat().st_mtime_ns, reverse=True)
-        if s and s.get('source', False) == source:
-            dirs.insert(0, Path(s['run'])/'data')
-        for d in dirs:
-            if (d/'info').is_file() and sp.run([uf,'info','-d',d], stdout=sp.DEVNULL,
-                                                stderr=sp.DEVNULL).returncode == 0:
-                print(f'Opening {d}', file=sys.stderr)
-                flags = ['--srcline'] if source and cmd == 'replay' else []
-                os.execv(uf, [uf, cmd, *flags, '-d', str(d)])
-        raise RuntimeError(f'No readable trace. Run {command} start, send S3 traffic, then {command} stop.')
+
+        check(0 <= o.port <= 65535, "Invalid port")
+        run = store.select(o.open)
+        os.close(lock)
+        return uftrace_rgw_web.show(run, uf, o)
+    if cmd in ("rebuild", "clean", "import", "start"):
+        check(
+            not os.path.lexists(state) and not os.path.lexists(Path.home() / "traces/rgw/.active"),
+            "Session exists. Use status or stop first.",
+        )
+        if cmd == "clean":
+            return store.clean(o.yes)
+        if cmd == "import":
+            return legacy(o)
+        if cmd == "rebuild":
+            return rebuild(store.select(o.open, not o.open))
+        if o.name is not None:
+            check(not store.path_for(o.name).exists(), "Recording already exists")
+        return start(gateways(), o)
     if s:
-        check(s['original'][2] != boot or s['namespace'] == namespace, 'Run in the original VM process namespace')
+        check(
+            s["namespace"] == namespace and s["original"][2] == boot,
+            "Session belongs to another boot or process namespace. Inspect vstart before recovery.",
+        )
     g = gateways()
-    if cmd == 'status':
-        if not g:
-            print('RGW stopped (no matching vstart process visible)')
+    if cmd == "status":
+        if g:
+            mode = (
+                "under uftrace"
+                if traced(g, s)
+                else "normal"
+                if g[2] == 1 and "-f" not in g[1]
+                else "unmanaged"
+            )
+            print(
+                "RGW",
+                mode,
+                "PID",
+                g[0][0],
+                "owns 127.0.0.1:8000" if ready(g) else "listener ownership unverified",
+            )
         else:
-            mode = 'under uftrace' if traced(g,s) else 'normal' if g[2]==1 and '-f' not in g[1] else 'unmanaged foreground/supervised'
-            print(f'RGW {mode} (PID {g[0][0]})')
+            print("RGW stopped or not visible")
         if s:
-            print('Trace:', Path(s['run'])/'data')
-            if not traced(g,s) or not alive(s.get('writer')):
-                print('Incomplete session. Run uftrace-rgw stop to recover.')
-    elif cmd == 'start':
-        check(not s, 'Session exists. Use status or stop first.')
-        start(g)
+            run = Path(s["run"])
+            print(
+                "Recording",
+                run.name,
+                s["profile"],
+                run,
+                "target PID",
+                (s.get("target") or ["pending"])[0],
+                "elapsed",
+                round(time.time() - store.metadata(run).get("ready", time.time()), 1),
+                "s",
+            )
+            if not traced(g, s) or not alive(s.get("writer")):
+                print("Incomplete session. Retry stop.")
+        else:
+            print("No active recording")
     elif s:
         restore(s)
     else:
-        print('No active session. RGW unchanged.')
+        print("No active session. RGW unchanged.")
 
 
-if sys.argv[1:2] != ["web"] and (len(sys.argv) != 2 or sys.argv[1] not in ('start','stop','status','tui','replay')):
-    print(__doc__.replace('uftrace-rgw', command).replace('~/traces/rgw', str(history)))
-    if source:
-        print('Replay shows function source locations where available, not statement coverage.')
-        print('In the TUI press O to open the selected function in your editor.')
-    sys.exit(0 if sys.argv[1:] in ([], ['help'], ['--help'], ['-h']) else 2)
 def interrupt(*_):
     raise KeyboardInterrupt
+
 
 for sig in (signal.SIGTERM, signal.SIGHUP):
     signal.signal(sig, interrupt)
 try:
-    main(sys.argv[1])
+    main()
 except BlockingIOError:
-    sys.exit('Another uftrace-rgw command is busy.')
+    sys.exit("Another uftrace-rgw command is busy.")
 except (Exception, KeyboardInterrupt) as e:
-    if state.exists():
-        print(f'Check {command} status and retry {command} stop for recovery.', file=sys.stderr)
-    sys.exit(f'{command}: {e or "interrupted"}')
+    if state.exists() and sys.argv[1:2] in (["start"], ["stop"]):
+        print("Check uftrace-rgw status before recovery.", file=sys.stderr)
+    sys.exit(f"uftrace-rgw: {e or 'interrupted'}")
